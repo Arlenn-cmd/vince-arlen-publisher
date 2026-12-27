@@ -17,11 +17,10 @@ jobs:
 
           status=$(curl --silent --show-error \
             --request POST \
-            --url "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/black-forest-labs/flux-2-klein-4b" \
+            --url "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/black-forest-labs/flux-1-schnell" \
             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            --form "prompt=A warm, hand-drawn educational illustration on textured cream paper, ink outlines, colored-pencil and watercolor texture, subtle yellow highlight accent" \
-            --form "width=1024" \
-            --form "height=1024" \
+            --header "Content-Type: application/json" \
+            --data '{"prompt":"A warm, hand-drawn educational illustration on textured cream paper, ink outlines, colored-pencil and watercolor texture, subtle yellow highlight accent","steps":4}' \
             --output cloudflare-response.json \
             --write-out "%{http_code}")
 
