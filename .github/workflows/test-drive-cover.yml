@@ -1,0 +1,36 @@
+name: Test Google Drive Cover Download
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-cover-download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download test cover from Google Drive
+        env:
+          DRIVE_FILE_ID: "1UhLTahp94gUZ_EjdqpTb6VhARR6_PjnM"
+        run: |
+          set -euo pipefail
+          curl --location --fail --silent --show-error \
+            "https://drive.google.com/uc?export=download&id=${DRIVE_FILE_ID}" \
+            --output cover-test
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("cover-test")
+          data = p.read_bytes()
+          if len(data) < 1000:
+              raise SystemExit(f"FAIL: downloaded file is unexpectedly small ({len(data)} bytes)")
+          signatures = {
+              "JPEG": data.startswith(bytes.fromhex("FFD8FF")),
+              "PNG": data.startswith(bytes.fromhex("89504E470D0A1A0A")),
+              "WEBP": data[:4] == b"RIFF" and data[8:12] == b"WEBP",
+          }
+          matches = [name for name, ok in signatures.items() if ok]
+          if not matches:
+              raise SystemExit("FAIL: response is not a recognized JPEG, PNG, or WebP image")
+          print(f"SUCCESS: downloaded a valid {matches[0]} image ({len(data)} bytes)")
+          PY
