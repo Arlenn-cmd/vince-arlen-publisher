@@ -1,0 +1,75 @@
+name: Test Buffer API Connection
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-buffer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Buffer API and list connected channels
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          api_key = os.environ.get("BUFFER_API_KEY", "").strip()
+          if not api_key:
+              raise SystemExit("Missing BUFFER_API_KEY GitHub secret.")
+
+          def graphql(query):
+              req = urllib.request.Request(
+                  "https://api.buffer.com",
+                  data=json.dumps({"query": query}).encode("utf-8"),
+                  headers={
+                      "Content-Type": "application/json",
+                      "Authorization": "Bearer " + api_key,
+                  },
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+              if result.get("errors"):
+                  raise RuntimeError(json.dumps(result["errors"]))
+              return result.get("data", {})
+
+          data = graphql("""
+          query {
+            account {
+              organizations {
+                id
+                name
+              }
+            }
+          }
+          """)
+
+          organizations = data.get("account", {}).get("organizations", [])
+          if not organizations:
+              raise SystemExit("API key worked, but no Buffer organizations were returned.")
+
+          print("Buffer API authentication: SUCCESS")
+          for org in organizations:
+              org_name = org.get("name", "Unnamed organization")
+              print(f"Organization: {org_name}")
+              org_id = org["id"]
+              channels_data = graphql(
+                  'query { channels(input: { organizationId: "' + org_id + '" }) { id name service } }'
+              )
+              channels = channels_data.get("channels", [])
+              if not channels:
+                  print("  No channels returned for this organization.")
+              for channel in channels:
+                  print(
+                      "  Channel: "
+                      + str(channel.get("name", "Unnamed"))
+                      + " | platform: "
+                      + str(channel.get("service", "unknown"))
+                      + " | ID: "
+                      + str(channel.get("id", "missing"))
+                  )
+          print("Read-only connection test complete. No posts were created or published.")
+          PY
