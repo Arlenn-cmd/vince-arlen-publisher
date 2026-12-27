@@ -57,24 +57,22 @@ def make_promo_slide(cover_data, book_title, buy_link=None):
     y = 225 + (840 - cover.height) // 2
     frame = (x-16, y-16, x+cover.width+16, y+cover.height+16)
     draw.rounded_rectangle((frame[0]+7, frame[1]+8, frame[2]+7, frame[3]+8),
-                           radius=10, fill="#E8DDC5")
-    draw.rounded_rectangle(frame, radius=12, fill=CREAM, outline=INK, width=5)
-    draw.arc((frame[0]+5, frame[1]+5, frame[2]-5, frame[3]-5),
-             start=185, end=350, fill=COPPER, width=2)
+                           radius=10, fill="#EEE5D2")
+    draw.rounded_rectangle(frame, radius=12, fill=CREAM, outline=COPPER, width=3)
+    draw.arc((frame[0]+8, frame[1]+8, frame[2]-8, frame[3]-8),
+             start=185, end=350, fill=INK, width=1)
     canvas.paste(cover, (x, y))
     draw = ImageDraw.Draw(canvas)
 
-    pencil_doodle(draw, 72, 440, 0.72)
-    book_doodle(draw, 905, 610, 1.05)
-    sparkle(draw, 145, 690, 17, YELLOW)
-    sparkle(draw, 930, 390, 14, SKY)
-    sparkle(draw, 865, 930, 12, RUST)
+    pencil_doodle(draw, 48, 465, 0.92)
+    book_doodle(draw, 892, 650, 1.22)
+    sparkle(draw, 155, 735, 19, YELLOW)
+    sparkle(draw, 930, 420, 16, SKY)
+    sparkle(draw, 875, 960, 14, RUST)
 
-    draw.text((540, 1190), "DISCOVER THE SERIES",
-              font=font(28, True), fill=NAVY, anchor="mm")
-    line(draw, [(390, 1223), (690, 1220)], YELLOW, 8)
-    draw.text((540, 1265), "AVAILABLE ON AMAZON",
-              font=font(21, True), fill=RUST, anchor="mm")
+    draw.text((540, 1205), "FIND THE BOOK ON AMAZON",
+              font=font(27, True), fill=NAVY, anchor="mm")
+    line(draw, [(385, 1240), (695, 1237)], YELLOW, 8)
 
     output = io.BytesIO()
     canvas.save(output, format="PNG", optimize=True)
