@@ -15,14 +15,33 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "Missing CLOUDFLARE_ACCOUNT_ID secret" && exit 1)
           test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing CLOUDFLARE_API_TOKEN secret" && exit 1)
 
-          curl --fail --show-error --silent \
+          status=$(curl --silent --show-error \
             --request POST \
             --url "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/black-forest-labs/flux-2-klein-4b" \
             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             --form "prompt=A warm, hand-drawn educational illustration on textured cream paper, ink outlines, colored-pencil and watercolor texture, subtle yellow highlight accent" \
             --form "width=1024" \
             --form "height=1024" \
-            --output generated-image.png
+            --output cloudflare-response.json \
+            --write-out "%{http_code}")
+
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "Cloudflare returned HTTP $status. Error response:"
+            cat cloudflare-response.json
+            exit 1
+          fi
+
+          python - <<'PY'
+          import base64, json
+          from pathlib import Path
+
+          data = json.loads(Path("cloudflare-response.json").read_text())
+          image = data.get("result", {}).get("image")
+          if not image:
+              raise SystemExit("Cloudflare returned success but no result.image field was found.")
+          Path("generated-image.png").write_bytes(base64.b64decode(image))
+          print("Image generated and decoded successfully.")
+          PY
 
           test -s generated-image.png
 
