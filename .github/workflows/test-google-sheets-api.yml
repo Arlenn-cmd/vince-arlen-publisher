@@ -32,22 +32,10 @@ jobs:
           if not url.startswith("https://script.google.com/"):
               raise SystemExit("GOOGLE_SCRIPT_URL must be the deployed HTTPS Apps Script Web App URL.")
 
-          class PreservePostRedirect(urllib.request.HTTPRedirectHandler):
-              # Apps Script ContentService may redirect the POST response to script.googleusercontent.com.
-              # Preserve POST and its JSON body when following Google's 302/303 response.
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  if code in (301, 302, 303, 307, 308) and req.data is not None:
-                      return urllib.request.Request(
-                          newurl,
-                          data=req.data,
-                          headers=dict(req.header_items()),
-                          origin_req_host=req.origin_req_host,
-                          unverifiable=True,
-                          method="POST",
-                      )
-                  return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-          opener = urllib.request.build_opener(PreservePostRedirect())
+          # Apps Script ContentService returns a 302 redirect to a Google-hosted
+          # response URL. urllib's standard handler correctly changes POST to GET
+          # for 302/303, while preserving methods for 307/308.
+          opener = urllib.request.build_opener()
 
           def call(action):
               payload = json.dumps({"apiKey": key, "action": action}).encode("utf-8")
