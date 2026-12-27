@@ -1,0 +1,211 @@
+name: Test Complete Four-Slide Carousel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vince-arlen-full-carousel-test
+  cancel-in-progress: false
+
+jobs:
+  render-full-carousel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install renderer dependency
+        run: python -m pip install --quiet pillow
+
+      - name: Generate one Ready post without production writes
+        env:
+          GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
+          GOOGLE_SCRIPT_KEY: ${{ secrets.GOOGLE_SCRIPT_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python - <<'PY'
+          import base64, io, json, os, time, urllib.request
+          from datetime import date
+          from pathlib import Path
+          from urllib.parse import urlparse
+          from PIL import Image
+
+          required_env = ["GOOGLE_SCRIPT_URL", "GOOGLE_SCRIPT_KEY",
+                          "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]
+          missing = [k for k in required_env if not os.environ.get(k, "").strip()]
+          if missing:
+              raise SystemExit("Missing required GitHub secrets: " + ", ".join(missing))
+
+          endpoint = os.environ["GOOGLE_SCRIPT_URL"].strip()
+          api_key = os.environ["GOOGLE_SCRIPT_KEY"].strip()
+          request = urllib.request.Request(
+              endpoint,
+              data=json.dumps({"apiKey": api_key, "action": "getReadyPosts"}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              result = json.loads(response.read().decode())
+          if not result.get("success"):
+              raise SystemExit("Google Sheets read failed: " + str(result.get("error", result)))
+          posts = result.get("posts", [])
+          if not posts:
+              raise SystemExit("No rows with Status = Ready. Add/mark one fully reviewed row Ready, then rerun.")
+          post = posts[0]
+          post_id = str(post.get("Post ID", "")).strip()
+          if not post_id:
+              raise SystemExit("First Ready row has no Post ID.")
+
+          required = ["Trend Topic", "Source URL", "Source Date", "Verification Notes",
+                      "Book Match Rationale", "Slide 1 Headline", "Slide 1 Body",
+                      "Slide 2 Headline", "Slide 2 Body", "Slide 3 Headline",
+                      "Slide 3 Body", "Caption", "Hashtags"]
+          missing_fields = [k for k in required if not str(post.get(k, "")).strip()]
+          if missing_fields:
+              raise SystemExit(f"{post_id}: missing required editorial fields: {', '.join(missing_fields)}")
+          parsed = urlparse(str(post.get("Source URL", "")).strip())
+          if parsed.scheme != "https" or not parsed.netloc:
+              raise SystemExit(f"{post_id}: Source URL must be HTTPS.")
+          try:
+              date.fromisoformat(str(post.get("Source Date", ""))[:10])
+          except ValueError:
+              raise SystemExit(f"{post_id}: Source Date must begin YYYY-MM-DD.")
+          if len(str(post.get("Slide 1 Headline", ""))) > 90:
+              raise SystemExit(f"{post_id}: Slide 1 headline exceeds 90 characters.")
+          for i in range(1, 4):
+              if len(str(post.get(f"Slide {i} Body", ""))) > 320:
+                  raise SystemExit(f"{post_id}: Slide {i} body exceeds 320 characters.")
+              if not str(post.get(f"Image Prompt {i}", "")).strip():
+                  raise SystemExit(f"{post_id}: Image Prompt {i} is blank.")
+
+          cover_url = str(post.get("Book Cover URL", "")).strip()
+          buy_link = str(post.get("Book Buy Link", "")).strip()
+          if not cover_url.startswith("https://") or not buy_link.startswith("https://"):
+              raise SystemExit(f"{post_id}: missing HTTPS cached cover URL or book buy link.")
+
+          out = Path("full-carousel-test") / post_id
+          raw = out / "raw"
+          rendered = out / "rendered"
+          raw.mkdir(parents=True, exist_ok=True)
+
+          # Download the real cached cover associated with this Ready row.
+          cover_req = urllib.request.Request(cover_url, headers={
+              "User-Agent": "Mozilla/5.0", "Accept": "image/*"
+          })
+          with urllib.request.urlopen(cover_req, timeout=60) as response:
+              cover_type = response.headers.get("Content-Type", "").lower()
+              cover_data = response.read()
+          if not cover_type.startswith("image/") or not cover_data:
+              raise SystemExit(f"{post_id}: cached cover did not return image data.")
+          try:
+              Image.open(io.BytesIO(cover_data)).verify()
+          except Exception as exc:
+              raise SystemExit(f"{post_id}: invalid cached cover image: {exc}")
+          cover_path = out / "book-cover.img"
+          cover_path.write_bytes(cover_data)
+
+          # Preserve editorial copy and prompts for review; prompts are sent verbatim.
+          approved = {"slides": [
+              {"headline": post.get(f"Slide {i} Headline", ""),
+               "body": post.get(f"Slide {i} Body", "")}
+              for i in range(1, 4)
+          ]}
+          (out / "approved-copy.json").write_text(
+              json.dumps(approved, ensure_ascii=False, indent=2), encoding="utf-8")
+          (out / "image-prompts.json").write_text(
+              json.dumps([post.get(f"Image Prompt {i}", "") for i in range(1, 4)],
+                         ensure_ascii=False, indent=2), encoding="utf-8")
+          (out / "editorial-review.txt").write_text(
+              "\n".join([
+                  f"Post ID: {post_id}",
+                  f"Book: {post.get('Book Title', '')}",
+                  f"Trend: {post.get('Trend Topic', '')}",
+                  f"Source URL: {post.get('Source URL', '')}",
+                  f"Source Date: {post.get('Source Date', '')}",
+                  f"Verification Notes: {post.get('Verification Notes', '')}",
+                  f"Book Match Rationale: {post.get('Book Match Rationale', '')}",
+                  f"Caption: {post.get('Caption', '')}",
+                  f"Hashtags: {post.get('Hashtags', '')}",
+                  f"Book Buy Link: {buy_link}",
+                  "NOTE: This is a test artifact. No Google Sheet fields were changed and no R2 objects were uploaded."
+              ]), encoding="utf-8")
+
+          account = os.environ["CLOUDFLARE_ACCOUNT_ID"].strip()
+          token = os.environ["CLOUDFLARE_API_TOKEN"].strip()
+          cf_url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+          for i in range(1, 4):
+              prompt = str(post.get(f"Image Prompt {i}", "")).strip()
+              payload = {"prompt": prompt, "steps": 4}
+              req = urllib.request.Request(
+                  cf_url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                  headers={"Authorization": "Bearer " + token,
+                           "Content-Type": "application/json", "Accept": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=240) as response:
+                  body = response.read()
+                  content_type = response.headers.get("Content-Type", "")
+              if "application/json" in content_type or body.lstrip().startswith(b"{"):
+                  response_json = json.loads(body)
+                  if response_json.get("success") is False:
+                      raise RuntimeError(f"Cloudflare slide {i} failed: {json.dumps(response_json)[:1500]}")
+                  encoded = response_json.get("result", {}).get("image")
+                  if not encoded:
+                      raise RuntimeError(f"Cloudflare slide {i} response missing result.image.")
+                  image_bytes = base64.b64decode(encoded)
+              else:
+                  image_bytes = body
+              if not image_bytes:
+                  raise RuntimeError(f"Cloudflare returned an empty image for slide {i}.")
+              raw_path = raw / f"slide-{i}.png"
+              raw_path.write_bytes(image_bytes)
+              try:
+                  with Image.open(raw_path) as im:
+                      im.verify()
+              except Exception as exc:
+                  raise RuntimeError(f"Cloudflare slide {i} is not a valid image: {exc}")
+              print(f"Generated and validated illustration {i}/3.")
+              time.sleep(1)
+
+          import subprocess
+          subprocess.run(
+              ["python", "scripts/render_carousel.py",
+               str(out / "approved-copy.json"), str(raw), str(rendered)],
+              check=True
+          )
+          subprocess.run(
+              ["python", "scripts/render_promo_slide.py",
+               str(cover_path), str(post.get("Book Title", "")), buy_link,
+               str(rendered / "slide-4.png")],
+              check=True
+          )
+
+          # Validate the complete four-slide set before uploading the artifact.
+          slides = sorted(rendered.glob("slide-*.png"))
+          if len(slides) != 4:
+              raise SystemExit(f"Expected four rendered slides, found {len(slides)}.")
+          for slide_path in slides:
+              with Image.open(slide_path) as im:
+                  if im.size != (1080, 1350):
+                      raise SystemExit(f"{slide_path.name} has wrong dimensions: {im.size}")
+                  if im.mode not in ("RGB", "RGBA"):
+                      raise SystemExit(f"{slide_path.name} has unexpected mode: {im.mode}")
+              if slide_path.stat().st_size < 10000:
+                  raise SystemExit(f"{slide_path.name} is unexpectedly small.")
+              print(f"PASS: {slide_path.name} — 1080x1350, {slide_path.stat().st_size} bytes")
+
+          print(f"SUCCESS: complete four-slide test rendered for {post_id}.")
+          print("SAFE TEST: no Google Sheets writes, no R2 uploads, and no publishing.")
+          PY
+
+      - name: Upload complete carousel for visual review
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-carousel-test
+          path: full-carousel-test/
+          if-no-files-found: error
+          retention-days: 7
