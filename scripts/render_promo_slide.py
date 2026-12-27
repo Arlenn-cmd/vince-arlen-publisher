@@ -22,9 +22,9 @@ def make_promo_slide(cover_data, book_title, buy_link):
     draw.text((540, 245), "LEARN WITH VINCE ARLEN",
               font=font(35, True), fill=NAVY, anchor="mm")
 
-    cover.thumbnail((520, 690), Image.Resampling.LANCZOS)
+    cover.thumbnail((500, 580), Image.Resampling.LANCZOS)
     x = (W - cover.width) // 2
-    y = 300 + (660 - cover.height) // 2
+    y = 285 + (600 - cover.height) // 2
     draw.rounded_rectangle((x-13, y-13, x+cover.width+13, y+cover.height+13),
                            radius=12, fill=CREAM, outline=INK, width=5)
     canvas.paste(cover, (x, y))
@@ -43,11 +43,11 @@ def make_promo_slide(cover_data, book_title, buy_link):
     if line: lines.append(line)
     if len(lines) > 2:
         raise ValueError("Book title is too long for the promotional slide.")
-    title_y = 990
+    title_y = max(945, y + cover.height + 55)
     for line in lines:
         draw.text((540, title_y), line, font=title_font, fill=NAVY, anchor="mm")
         title_y += 42
-    draw.text((540, title_y + 8), "BY VINCE ARLEN",
+    draw.text((540, title_y + 50), "BY VINCE ARLEN",
               font=font(23, True), fill=RUST, anchor="mm")
 
     qr = qrcode.QRCode(box_size=5, border=2)
