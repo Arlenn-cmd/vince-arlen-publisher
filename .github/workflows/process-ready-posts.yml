@@ -122,9 +122,20 @@ jobs:
               if not post_id or not row_number:
                   raise SystemExit("A Ready row is missing its Post ID or row number.")
 
-              prompts = [post.get(f"Image Prompt {i}", "") for i in range(1, 5)]
+              prompts = [post.get(f"Image Prompt {i}", "") for i in range(1, 4)]
               if any(not isinstance(p, str) or not p.strip() for p in prompts):
-                  raise SystemExit(f"{post_id}: one or more of the four image prompts are blank.")
+                  raise SystemExit(f"{post_id}: one or more of the first three image prompts are blank.")
+
+              cover_url = str(post.get("Book Cover URL", "")).strip()
+              if not cover_url.startswith("https://"):
+                  raise SystemExit(f"{post_id}: no cached HTTPS cover URL found for book {post.get('Book Title', '')}. Add it to Books.cached_cover_url before processing.")
+
+              # Verify the cached cover is publicly reachable before spending image-generation credits.
+              cover_req = urllib.request.Request(cover_url, headers={"Range": "bytes=0-31"})
+              with urllib.request.urlopen(cover_req, timeout=30) as cover_response:
+                  cover_type = cover_response.headers.get("Content-Type", "").lower()
+                  if not cover_type.startswith("image/"):
+                      raise RuntimeError(f"{post_id}: cached cover URL did not return an image (Content-Type: {cover_type}).")
 
               print(f"Processing {post_id}, row {row_number}: {post.get('Book Title', '')}")
               urls = []
@@ -161,7 +172,6 @@ jobs:
                       raise RuntimeError(f"Cloudflare returned an empty image for {post_id}, slide {index}.")
 
                   key = f"carousels/{post_id}/slide-{index}.png"
-                  import io
                   s3.upload_fileobj(
                       io.BytesIO(image_bytes),
                       os.environ["R2_BUCKET"],
@@ -169,12 +179,16 @@ jobs:
                       ExtraArgs={"ContentType": "image/png", "CacheControl": "public, max-age=31536000"}
                   )
                   urls.append(f"{base_url}/{key}")
-                  print(f"{post_id}: slide {index}/4 generated and uploaded.")
+                  print(f"{post_id}: slide {index}/3 generated and uploaded.")
                   time.sleep(1)
 
-              # Only mark the row complete after all four uploads succeed.
+              # Slide 4 reuses the permanent book cover cached in R2; no generation or re-upload.
+              urls.append(cover_url)
+              print(f"{post_id}: slide 4 uses cached book cover.")
+
+              # Only mark the row complete after all three generated uploads and cover validation succeed.
               update_sheet(post, urls)
-              print(f"SUCCESS: {post_id} updated in Google Sheets with four R2 URLs.")
+              print(f"SUCCESS: {post_id} updated in Google Sheets with three generated R2 URLs and one cached cover URL.")
 
           print("All Ready posts processed.")
           PY
