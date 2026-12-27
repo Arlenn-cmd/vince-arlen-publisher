@@ -1,0 +1,56 @@
+name: Test Google Sheets Apps Script API
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-apps-script:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test authentication and read-only sheet actions
+        env:
+          GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
+          GOOGLE_SCRIPT_KEY: ${{ secrets.GOOGLE_SCRIPT_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          import urllib.error
+
+          url = os.environ.get("GOOGLE_SCRIPT_URL", "").strip()
+          key = os.environ.get("GOOGLE_SCRIPT_KEY", "").strip()
+          if not url or not key:
+              raise SystemExit("Missing GOOGLE_SCRIPT_URL or GOOGLE_SCRIPT_KEY GitHub secret.")
+
+          def call(action):
+              payload = json.dumps({"apiKey": key, "action": action}).encode("utf-8")
+              request = urllib.request.Request(
+                  url,
+                  data=payload,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=45) as response:
+                      body = response.read().decode("utf-8")
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"{action} returned HTTP {error.code}: {body[:500]}")
+              try:
+                  result = json.loads(body)
+              except json.JSONDecodeError:
+                  raise RuntimeError(f"{action} returned non-JSON response: {body[:300]}")
+              if not result.get("success"):
+                  raise RuntimeError(f"{action} failed: {result}")
+              return result
+
+          books = call("getBooksToCache")
+          print("Authentication + Books tab: SUCCESS")
+          print("Active books returned:", books.get("count", len(books.get("books", []))))
+
+          posts = call("getReadyPosts")
+          print("Authentication + Marketing tab: SUCCESS")
+          print("Ready posts returned:", posts.get("count", len(posts.get("posts", []))))
+          print("Read-only test complete. No spreadsheet cells were changed.")
+          PY
