@@ -1,0 +1,120 @@
+name: Cache Book Cover in R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_url:
+        description: "Original Google Drive sharing URL for the book cover"
+        required: true
+        type: string
+      book_title:
+        description: "Book title (for the run log only)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vince-arlen-cover-cache
+  cancel-in-progress: false
+
+jobs:
+  cache-cover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install R2 client
+        run: python -m pip install --quiet boto3
+
+      - name: Reuse existing cover or download and cache it
+        env:
+          DRIVE_URL: ${{ inputs.drive_url }}
+          BOOK_TITLE: ${{ inputs.book_title }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: vince-arlen-marketing
+          R2_PUBLIC_BASE_URL: https://pub-13f7c75be70d474b83ef5df975bc04a6.r2.dev
+        run: |
+          python - <<'PY'
+          import io, os, re, urllib.request
+          from urllib.parse import urlparse, parse_qs
+          import boto3
+          from botocore.exceptions import ClientError
+
+          drive_url = os.environ["DRIVE_URL"].strip()
+          title = os.environ["BOOK_TITLE"].strip()
+          parsed = urlparse(drive_url)
+          file_id = ""
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([A-Za-z0-9_-]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              if not file_id:
+                  file_id = parse_qs(parsed.query).get("id", [""])[0]
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID. Supply the original Drive sharing URL.")
+
+          required = ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ENDPOINT"]
+          missing = [name for name in required if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit("Missing GitHub secrets: " + ", ".join(missing))
+
+          bucket = os.environ["R2_BUCKET"]
+          base_url = os.environ["R2_PUBLIC_BASE_URL"].rstrip("/")
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=os.environ["R2_ENDPOINT"].strip(),
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"].strip(),
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"].strip(),
+              region_name="auto"
+          )
+
+          extensions = {
+              "image/jpeg": "jpg",
+              "image/png": "png",
+              "image/webp": "webp",
+          }
+          for ext in extensions.values():
+              key = f"covers/{file_id}.{ext}"
+              try:
+                  existing = s3.head_object(Bucket=bucket, Key=key)
+                  print(f"CACHE HIT: {title}")
+                  print(f"Existing R2 object reused: {key}")
+                  print(f"COVER_URL={base_url}/{key}")
+                  raise SystemExit(0)
+              except ClientError as exc:
+                  code = str(exc.response.get("Error", {}).get("Code", ""))
+                  status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                  if code not in ("404", "NoSuchKey", "NotFound") and status != 404:
+                      raise
+
+          download_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+          request = urllib.request.Request(download_url, headers={"User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              data = response.read()
+              content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
+
+          signatures = [
+              ("image/jpeg", "jpg", data.startswith(bytes.fromhex("FFD8FF"))),
+              ("image/png", "png", data.startswith(bytes.fromhex("89504E470D0A1A0A"))),
+              ("image/webp", "webp", data[:4] == b"RIFF" and data[8:12] == b"WEBP"),
+          ]
+          detected = next(((mime, ext) for mime, ext, ok in signatures if ok), None)
+          if not detected or len(data) < 1000:
+              raise SystemExit("Downloaded response is not a valid supported image (JPEG, PNG, WebP), or is unexpectedly small.")
+          mime, ext = detected
+          key = f"covers/{file_id}.{ext}"
+
+          s3.upload_fileobj(
+              io.BytesIO(data),
+              bucket,
+              key,
+              ExtraArgs={"ContentType": mime, "CacheControl": "public, max-age=31536000"}
+          )
+          print(f"CACHE MISS: downloaded and stored {title}")
+          print(f"File type: {mime}; size: {len(data)} bytes")
+          print(f"R2 object: {key}")
+          print(f"COVER_URL={base_url}/{key}")
+          PY
