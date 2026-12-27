@@ -12,34 +12,56 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "Missing CLOUDFLARE_ACCOUNT_ID secret" && exit 1)
-          test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing CLOUDFLARE_API_TOKEN secret" && exit 1)
-
-          status=$(curl --silent --show-error \
-            --request POST \
-            --url "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/black-forest-labs/flux-1-schnell" \
-            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            --header "Content-Type: application/json" \
-            --data '{"prompt":"A warm, hand-drawn educational illustration on textured cream paper, ink outlines, colored-pencil and watercolor texture, subtle yellow highlight accent","steps":4}' \
-            --output cloudflare-response.json \
-            --write-out "%{http_code}")
-
-          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
-            echo "Cloudflare returned HTTP $status. Error response:"
-            cat cloudflare-response.json
-            exit 1
-          fi
-
           python - <<'PY'
-          import base64, json
+          import base64
+          import json
+          import os
+          import urllib.error
+          import urllib.request
           from pathlib import Path
 
-          data = json.loads(Path("cloudflare-response.json").read_text())
-          image = data.get("result", {}).get("image")
-          if not image:
-              raise SystemExit("Cloudflare returned success but no result.image field was found.")
-          Path("generated-image.png").write_bytes(base64.b64decode(image))
-          print("Image generated and decoded successfully.")
+          account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_API_TOKEN"]
+          model = "@cf/black-forest-labs/flux-1-schnell"
+          url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+
+          payload = {
+              "prompt": "A warm, hand-drawn educational illustration on textured cream paper, ink outlines, colored-pencil and watercolor texture, subtle yellow highlight accent",
+              "steps": 4
+          }
+
+          request = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Content-Type": "application/json",
+                  "Accept": "application/json"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=180) as response:
+                  body = response.read()
+                  content_type = response.headers.get("Content-Type", "")
+          except urllib.error.HTTPError as error:
+              details = error.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"Cloudflare returned HTTP {error.code}: {details}")
+
+          if "application/json" in content_type or body.lstrip().startswith(b"{"):
+              data = json.loads(body)
+              image = data.get("result", {}).get("image")
+              if not image:
+                  raise SystemExit(f"Cloudflare response did not contain result.image: {data}")
+              image_bytes = base64.b64decode(image)
+          else:
+              image_bytes = body
+
+          if not image_bytes:
+              raise SystemExit("Cloudflare returned an empty image.")
+          Path("generated-image.png").write_bytes(image_bytes)
+          print(f"Image generated successfully ({len(image_bytes)} bytes).")
           PY
 
           test -s generated-image.png
