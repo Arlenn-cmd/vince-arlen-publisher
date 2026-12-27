@@ -95,10 +95,7 @@ jobs:
           endpoint = os.environ["GOOGLE_SCRIPT_URL"].strip()
           api_key = os.environ["GOOGLE_SCRIPT_KEY"].strip()
 
-          def make_promo_slide(cover_url, book_title, buy_link):
-              req = urllib.request.Request(cover_url, headers={"User-Agent": "Mozilla/5.0"})
-              with urllib.request.urlopen(req, timeout=60) as response:
-                  cover_data = response.read()
+          def make_promo_slide(cover_data, book_title, buy_link):
               cover = Image.open(io.BytesIO(cover_data)).convert("RGB")
               canvas = Image.new("RGB", (1080, 1350), "#10263D")
               draw = ImageDraw.Draw(canvas)
@@ -182,12 +179,27 @@ jobs:
               if not cover_url.startswith("https://"):
                   raise SystemExit(f"{post_id}: no cached HTTPS cover URL found for book {post.get('Book Title', '')}. Add it to Books.cached_cover_url before processing.")
 
-              # Verify the cached cover is publicly reachable before spending image-generation credits.
-              cover_req = urllib.request.Request(cover_url, headers={"Range": "bytes=0-31"})
-              with urllib.request.urlopen(cover_req, timeout=30) as cover_response:
-                  cover_type = cover_response.headers.get("Content-Type", "").lower()
-                  if not cover_type.startswith("image/"):
-                      raise RuntimeError(f"{post_id}: cached cover URL did not return an image (Content-Type: {cover_type}).")
+              # Download the cached cover once using a normal GET (no Range header).
+              # Reuse these bytes for slide 4 to avoid a second request.
+              cover_req = urllib.request.Request(
+                  cover_url,
+                  headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"}
+              )
+              try:
+                  with urllib.request.urlopen(cover_req, timeout=60) as cover_response:
+                      cover_type = cover_response.headers.get("Content-Type", "").lower()
+                      cover_data = cover_response.read()
+              except Exception as exc:
+                  raise RuntimeError(f"{post_id}: failed to download cached cover: {type(exc).__name__}: {exc}") from exc
+
+              if not cover_type.startswith("image/"):
+                  raise RuntimeError(f"{post_id}: cached cover URL did not return an image (Content-Type: {cover_type}).")
+              if not cover_data:
+                  raise RuntimeError(f"{post_id}: cached cover download was empty.")
+              try:
+                  Image.open(io.BytesIO(cover_data)).verify()
+              except Exception as exc:
+                  raise RuntimeError(f"{post_id}: downloaded cover is not a valid image: {exc}") from exc
 
               print(f"Processing {post_id}, row {row_number}: {post.get('Book Title', '')}")
               urls = []
@@ -239,7 +251,7 @@ jobs:
               if not buy_link.startswith("https://"):
                   raise SystemExit(f"{post_id}: missing valid Book Buy Link. Check Books.buy_link.")
 
-              promo_bytes = make_promo_slide(cover_url, str(post.get("Book Title", "")), buy_link)
+              promo_bytes = make_promo_slide(cover_data, str(post.get("Book Title", "")), buy_link)
               promo_key = f"carousels/{post_id}/slide-4.png"
               s3.upload_fileobj(
                   io.BytesIO(promo_bytes),
