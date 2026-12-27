@@ -1,0 +1,189 @@
+name: Process Claude-Ready Posts
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: vince-arlen-ready-posts
+  cancel-in-progress: false
+
+jobs:
+  process-ready-posts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Read Ready posts from Google Sheets
+        env:
+          GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
+          GOOGLE_SCRIPT_KEY: ${{ secrets.GOOGLE_SCRIPT_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          from pathlib import Path
+
+          endpoint = os.environ["GOOGLE_SCRIPT_URL"].strip()
+          key = os.environ["GOOGLE_SCRIPT_KEY"].strip()
+          payload = {"apiKey": key, "action": "getReadyPosts"}
+          req = urllib.request.Request(
+              endpoint,
+              data=json.dumps(payload).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(req, timeout=60) as response:
+              result = json.loads(response.read().decode())
+
+          if not result.get("success"):
+              raise SystemExit("Google Sheets read failed: " + str(result.get("error", result)))
+
+          posts = result.get("posts", [])
+          Path("ready-posts.json").write_text(json.dumps(posts, ensure_ascii=False), encoding="utf-8")
+          print(f"Found {len(posts)} post(s) with Status = Ready.")
+          for post in posts:
+              print(f"Queued: {post.get('Post ID', '(missing ID)')} — {post.get('Book Title', '')}")
+          PY
+
+      - name: Generate images, upload to R2, and update the same rows
+        env:
+          GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
+          GOOGLE_SCRIPT_KEY: ${{ secrets.GOOGLE_SCRIPT_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: vince-arlen-marketing
+          R2_PUBLIC_BASE_URL: https://pub-13f7c75be70d474b83ef5df975bc04a6.r2.dev
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python -m pip install --quiet boto3
+          python - <<'PY'
+          import base64, json, os, time, urllib.request
+          from pathlib import Path
+          import boto3
+
+          posts = json.loads(Path("ready-posts.json").read_text(encoding="utf-8"))
+          if not posts:
+              print("Nothing to process. No Ready rows found.")
+              raise SystemExit(0)
+
+          required_env = [
+              "GOOGLE_SCRIPT_URL", "GOOGLE_SCRIPT_KEY",
+              "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+              "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ENDPOINT"
+          ]
+          missing = [name for name in required_env if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit("Missing required GitHub secrets: " + ", ".join(missing))
+
+          cf_token = os.environ["CLOUDFLARE_API_TOKEN"].strip()
+          account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"].strip()
+          if any(ord(ch) < 32 or ord(ch) == 127 for ch in cf_token):
+              raise SystemExit("Cloudflare API token contains hidden control characters. Replace the secret with a clean one-line value.")
+
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=os.environ["R2_ENDPOINT"].strip(),
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"].strip(),
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"].strip(),
+              region_name="auto"
+          )
+          cf_url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+          base_url = os.environ["R2_PUBLIC_BASE_URL"].rstrip("/")
+          endpoint = os.environ["GOOGLE_SCRIPT_URL"].strip()
+          api_key = os.environ["GOOGLE_SCRIPT_KEY"].strip()
+
+          def update_sheet(post, urls):
+              payload = {
+                  "apiKey": api_key,
+                  "action": "updatePost",
+                  "rowNumber": int(post["rowNumber"]),
+                  "postId": str(post.get("Post ID", "")),
+                  "image1": urls[0],
+                  "image2": urls[1],
+                  "image3": urls[2],
+                  "image4": urls[3],
+                  "status": "Images Generated"
+              }
+              req = urllib.request.Request(
+                  endpoint,
+                  data=json.dumps(payload).encode(),
+                  headers={"Content-Type": "application/json"},
+                  method="POST"
+              )
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  result = json.loads(response.read().decode())
+              if not result.get("success"):
+                  raise RuntimeError("Google Sheets update failed: " + str(result.get("error", result)))
+
+          for post in posts:
+              post_id = str(post.get("Post ID", "")).strip()
+              row_number = post.get("rowNumber")
+              if not post_id or not row_number:
+                  raise SystemExit("A Ready row is missing its Post ID or row number.")
+
+              prompts = [post.get(f"Image Prompt {i}", "") for i in range(1, 5)]
+              if any(not isinstance(p, str) or not p.strip() for p in prompts):
+                  raise SystemExit(f"{post_id}: one or more of the four image prompts are blank.")
+
+              print(f"Processing {post_id}, row {row_number}: {post.get('Book Title', '')}")
+              urls = []
+
+              for index, exact_prompt in enumerate(prompts, start=1):
+                  # Send Claude's prompt exactly as stored. Do not append or rewrite instructions.
+                  payload = {"prompt": exact_prompt, "steps": 4}
+                  req = urllib.request.Request(
+                      cf_url,
+                      data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                      headers={
+                          "Authorization": "Bearer " + cf_token,
+                          "Content-Type": "application/json",
+                          "Accept": "application/json"
+                      },
+                      method="POST"
+                  )
+                  with urllib.request.urlopen(req, timeout=240) as response:
+                      body = response.read()
+                      content_type = response.headers.get("Content-Type", "")
+
+                  if "application/json" in content_type or body.lstrip().startswith(b"{"):
+                      result = json.loads(body)
+                      if result.get("success") is False:
+                          raise RuntimeError(f"Cloudflare slide {index} failed: {json.dumps(result)[:2000]}")
+                      encoded = result.get("result", {}).get("image")
+                      if not encoded:
+                          raise RuntimeError(f"Cloudflare slide {index} response did not contain result.image.")
+                      image_bytes = base64.b64decode(encoded)
+                  else:
+                      image_bytes = body
+
+                  if not image_bytes:
+                      raise RuntimeError(f"Cloudflare returned an empty image for {post_id}, slide {index}.")
+
+                  key = f"carousels/{post_id}/slide-{index}.png"
+                  import io
+                  s3.upload_fileobj(
+                      io.BytesIO(image_bytes),
+                      os.environ["R2_BUCKET"],
+                      key,
+                      ExtraArgs={"ContentType": "image/png", "CacheControl": "public, max-age=31536000"}
+                  )
+                  urls.append(f"{base_url}/{key}")
+                  print(f"{post_id}: slide {index}/4 generated and uploaded.")
+                  time.sleep(1)
+
+              # Only mark the row complete after all four uploads succeed.
+              update_sheet(post, urls)
+              print(f"SUCCESS: {post_id} updated in Google Sheets with four R2 URLs.")
+
+          print("All Ready posts processed.")
+          PY
+
+      - name: Save run details
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-post-processing-log
+          path: ready-posts.json
+          if-no-files-found: ignore
+          retention-days: 7
