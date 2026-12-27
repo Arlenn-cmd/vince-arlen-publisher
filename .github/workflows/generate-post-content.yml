@@ -1,0 +1,128 @@
+name: Generate Vince Arlen Post Content
+
+on:
+  workflow_dispatch:
+    inputs:
+      book_title:
+        description: "Book to promote"
+        required: true
+        default: "Basic Critical Thinking in Everyday Life"
+      topic:
+        description: "Optional topic (leave blank for Gemini to choose)"
+        required: false
+        default: ""
+
+jobs:
+  generate-content:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate one 4-slide carousel with Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BOOK_TITLE: ${{ inputs.book_title }}
+          REQUESTED_TOPIC: ${{ inputs.topic }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          if not api_key:
+              raise SystemExit("GEMINI_API_KEY secret is missing.")
+
+          book = os.environ["BOOK_TITLE"].strip()
+          topic = os.environ.get("REQUESTED_TOPIC", "").strip() or "Choose a useful beginner-friendly topic related to the book."
+
+          prompt = f"""
+          You are the educational social-media content writer for Vince Arlen.
+          Create ONE educational 4-slide Instagram carousel that naturally promotes this book:
+          BOOK: {book}
+          TOPIC DIRECTION: {topic}
+
+          Brand visual direction for every image prompt:
+          warm cream paper background (#F4ECD8), hand-drawn ink outlines,
+          colored-pencil and watercolor texture, bold playful illustrated lettering,
+          one small yellow highlighter accent, cohesive editorial illustration.
+          Avoid flat minimalist vector art, photorealism, clutter, watermarks and logos.
+          Design portrait 4:5 images (1080x1350). Each slide must be visually distinct
+          but part of the same carousel. Make image prompts detailed and self-contained.
+          Do not invent claims, quotes, page numbers or book contents.
+
+          Return ONLY valid JSON, no markdown fences, with exactly these keys:
+          {{
+            "bookTitle": "string",
+            "topic": "string",
+            "caption": "engaging caption with a natural book mention and a clear CTA",
+            "hashtags": "space-separated relevant hashtags",
+            "slides": [
+              {{"slide": 1, "headline": "short text", "body": "concise educational copy", "imagePrompt": "detailed image-generation prompt"}},
+              {{"slide": 2, "headline": "short text", "body": "concise educational copy", "imagePrompt": "detailed image-generation prompt"}},
+              {{"slide": 3, "headline": "short text", "body": "concise educational copy", "imagePrompt": "detailed image-generation prompt"}},
+              {{"slide": 4, "headline": "short text", "body": "concise educational copy", "imagePrompt": "detailed image-generation prompt"}}
+            ]
+          }}
+          Keep slide copy short enough to read on a phone. Slide 1 is the hook;
+          slides 2-3 teach; slide 4 gives a practical takeaway and gentle CTA.
+          """
+
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+          payload = {
+              "contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {
+                  "responseMimeType": "application/json",
+                  "temperature": 0.8,
+                  "maxOutputTokens": 3500
+              }
+          }
+          req = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(req, timeout=90) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              detail = error.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"Gemini API error HTTP {error.code}: {detail[:3000]}")
+
+          try:
+              raw = result["candidates"][0]["content"]["parts"][0]["text"]
+              post = json.loads(raw)
+          except Exception as error:
+              raise SystemExit(f"Could not parse Gemini JSON response: {error}. Response: {json.dumps(result)[:3000]}")
+
+          required = ["bookTitle", "topic", "caption", "hashtags", "slides"]
+          missing = [key for key in required if key not in post]
+          if missing:
+              raise SystemExit("Gemini output is missing keys: " + ", ".join(missing))
+          if not isinstance(post["slides"], list) or len(post["slides"]) != 4:
+              raise SystemExit("Gemini must return exactly four slides.")
+          for index, slide in enumerate(post["slides"], start=1):
+              for field in ("headline", "body", "imagePrompt"):
+                  if not isinstance(slide.get(field), str) or not slide[field].strip():
+                      raise SystemExit(f"Slide {index} is missing {field}.")
+
+          Path("post-content.json").write_text(
+              json.dumps(post, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+          print("SUCCESS: Gemini generated and validated one 4-slide carousel.")
+          print("Book:", post["bookTitle"])
+          print("Topic:", post["topic"])
+          print("Caption:", post["caption"][:300])
+          for slide in post["slides"]:
+              print(f"Slide {slide['slide']}: {slide['headline']}")
+          PY
+
+      - name: Save generated content
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-post-content
+          path: post-content.json
+          if-no-files-found: error
