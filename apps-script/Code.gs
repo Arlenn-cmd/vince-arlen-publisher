@@ -170,8 +170,22 @@ function doPost(e) {
         if (String(row[statusIndex]).trim().toLowerCase() !== "ready") continue;
 
         const post = {};
+        const headerOccurrences = {};
         headers.forEach((header, index) => {
-          if (header) post[header] = row[index];
+          if (!header) return;
+          headerOccurrences[header] = (headerOccurrences[header] || 0) + 1;
+
+          // Caption and Hashtags occur twice: A:P legacy fields first,
+          // then the new editorial fields in AB:AC.
+          if (header === "Caption" && headerOccurrences[header] === 2) {
+            post["New Caption"] = row[index];
+          } else if (header === "Hashtags" && headerOccurrences[header] === 2) {
+            post["New Hashtags"] = row[index];
+          } else if (!Object.prototype.hasOwnProperty.call(post, header)) {
+            post[header] = row[index];
+          } else {
+            post[header + " (Column " + (index + 1) + ")"] = row[index];
+          }
         });
 
         const title = String(row[titleIndex]).trim().toLowerCase();
@@ -237,8 +251,11 @@ function doPost(e) {
         slide2Body: "Slide 2 Body",
         slide3Headline: "Slide 3 Headline",
         slide3Body: "Slide 3 Body",
-        newCaption: "AB Caption",
-        newHashtags: "AC Hashtags"
+      };
+
+      const duplicateFields = {
+        newCaption: "Caption",
+        newHashtags: "Hashtags"
       };
 
       const updatedFields = [];
@@ -248,6 +265,25 @@ function doPost(e) {
         if (!column) throw new Error("Missing column: " + fieldMap[key]);
         sheet.getRange(rowNumber, column).setValue(data[key]);
         updatedFields.push(fieldMap[key]);
+      });
+
+      // Update the second occurrence of duplicate Caption/Hashtags headers (AB:AC).
+      Object.keys(duplicateFields).forEach(key => {
+        if (!Object.prototype.hasOwnProperty.call(data, key)) return;
+        const matches = [];
+        headers.forEach((header, index) => {
+          if (header === duplicateFields[key]) matches.push(index + 1);
+        });
+        if (matches.length < 2) {
+          throw new Error(
+            "Expected duplicate " + duplicateFields[key] +
+            " headers for the legacy and new fields."
+          );
+        }
+        sheet.getRange(rowNumber, matches[1]).setValue(data[key]);
+        updatedFields.push(
+          duplicateFields[key] + " (second occurrence / AB:AC)"
+        );
       });
 
       // Also accept exact spreadsheet header names for forward compatibility.
@@ -311,7 +347,19 @@ function doPost(e) {
         "AC Hashtags": data.newHashtags
       };
 
+      const headerOccurrences = {};
       const newRow = headers.map(header => {
+        headerOccurrences[header] = (headerOccurrences[header] || 0) + 1;
+
+        // The first Caption/Hashtags columns are legacy F:G.
+        // Their second occurrences are the new fields in AB:AC.
+        if (header === "Caption" && headerOccurrences[header] === 2) {
+          return data.newCaption === undefined ? "" : data.newCaption;
+        }
+        if (header === "Hashtags" && headerOccurrences[header] === 2) {
+          return data.newHashtags === undefined ? "" : data.newHashtags;
+        }
+
         if (Object.prototype.hasOwnProperty.call(valuesByHeader, header)) {
           const value = valuesByHeader[header];
           return value === undefined || value === null ? "" : value;
