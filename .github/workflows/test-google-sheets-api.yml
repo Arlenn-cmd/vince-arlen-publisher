@@ -3,9 +3,13 @@ name: Test Google Sheets Apps Script API
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-apps-script:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Test authentication and read-only sheet actions
         env:
@@ -21,36 +25,66 @@ jobs:
           url = os.environ.get("GOOGLE_SCRIPT_URL", "").strip()
           key = os.environ.get("GOOGLE_SCRIPT_KEY", "").strip()
           if not url or not key:
-              raise SystemExit("Missing GOOGLE_SCRIPT_URL or GOOGLE_SCRIPT_KEY GitHub secret.")
+              raise SystemExit(
+                  "Missing repository secrets: GOOGLE_SCRIPT_URL and/or GOOGLE_SCRIPT_KEY. "
+                  "Add both under Settings > Secrets and variables > Actions."
+              )
+          if not url.startswith("https://script.google.com/"):
+              raise SystemExit("GOOGLE_SCRIPT_URL must be the deployed HTTPS Apps Script Web App URL.")
+
+          class PreservePostRedirect(urllib.request.HTTPRedirectHandler):
+              # Apps Script ContentService may redirect the POST response to script.googleusercontent.com.
+              # Preserve POST and its JSON body when following Google's 302/303 response.
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if code in (301, 302, 303, 307, 308) and req.data is not None:
+                      return urllib.request.Request(
+                          newurl,
+                          data=req.data,
+                          headers=dict(req.header_items()),
+                          origin_req_host=req.origin_req_host,
+                          unverifiable=True,
+                          method="POST",
+                      )
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+          opener = urllib.request.build_opener(PreservePostRedirect())
 
           def call(action):
               payload = json.dumps({"apiKey": key, "action": action}).encode("utf-8")
               request = urllib.request.Request(
                   url,
                   data=payload,
-                  headers={"Content-Type": "application/json"},
+                  headers={"Content-Type": "application/json", "Accept": "application/json"},
                   method="POST",
               )
               try:
-                  with urllib.request.urlopen(request, timeout=45) as response:
+                  with opener.open(request, timeout=45) as response:
                       body = response.read().decode("utf-8")
               except urllib.error.HTTPError as error:
                   body = error.read().decode("utf-8", errors="replace")
-                  raise RuntimeError(f"{action} returned HTTP {error.code}: {body[:500]}")
+                  raise RuntimeError(
+                      f"{action}: HTTP {error.code}. Response preview: {body[:400]}"
+                  )
+              except Exception as error:
+                  raise RuntimeError(f"{action}: request failed ({type(error).__name__}): {error}")
+
               try:
                   result = json.loads(body)
               except json.JSONDecodeError:
-                  raise RuntimeError(f"{action} returned non-JSON response: {body[:300]}")
-              if not result.get("success"):
-                  raise RuntimeError(f"{action} failed: {result}")
+                  raise RuntimeError(
+                      f"{action}: expected JSON but received: {body[:300]}"
+                  )
+              if not isinstance(result, dict) or result.get("success") is not True:
+                  detail = result.get("error", result) if isinstance(result, dict) else result
+                  raise RuntimeError(f"{action}: API reported failure: {detail}")
               return result
 
           books = call("getBooksToCache")
-          print("Authentication + Books tab: SUCCESS")
-          print("Active books returned:", books.get("count", len(books.get("books", []))))
+          print("PASS: API key authentication and Books tab read.")
+          print("Active books:", books.get("count", len(books.get("books", []))))
 
           posts = call("getReadyPosts")
-          print("Authentication + Marketing tab: SUCCESS")
-          print("Ready posts returned:", posts.get("count", len(posts.get("posts", []))))
-          print("Read-only test complete. No spreadsheet cells were changed.")
+          print("PASS: API key authentication and Marketing tab read.")
+          print("Ready posts:", posts.get("count", len(posts.get("posts", []))))
+          print("PASS: Both tests are read-only. No sheet data was changed.")
           PY
