@@ -64,15 +64,13 @@ def make_promo_slide(cover_data, book_title, buy_link=None):
     canvas.paste(cover, (x, y))
     draw = ImageDraw.Draw(canvas)
 
-    pencil_doodle(draw, 48, 465, 0.92)
-    book_doodle(draw, 892, 650, 1.22)
-    sparkle(draw, 155, 735, 19, YELLOW)
-    sparkle(draw, 930, 420, 16, SKY)
-    sparkle(draw, 875, 960, 14, RUST)
+    # Larger educational doodles, aligned to the cover's visual center.
+    pencil_doodle(draw, 38, 470, 1.08)
+    book_doodle(draw, 882, 650, 1.42)
 
-    draw.text((540, 1205), "FIND THE BOOK ON AMAZON",
+    draw.text((540, 1148), "FIND THE BOOK ON AMAZON",
               font=font(27, True), fill=NAVY, anchor="mm")
-    line(draw, [(385, 1240), (695, 1237)], YELLOW, 8)
+    line(draw, [(385, 1183), (695, 1180)], YELLOW, 8)
 
     output = io.BytesIO()
     canvas.save(output, format="PNG", optimize=True)
