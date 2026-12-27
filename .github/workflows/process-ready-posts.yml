@@ -43,6 +43,56 @@ jobs:
               print(f"Queued: {post.get('Post ID', '(missing ID)')} — {post.get('Book Title', '')}")
           PY
 
+      - name: Validate trend research and approved slide copy
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.parse import urlparse
+
+          posts = json.loads(Path("ready-posts.json").read_text(encoding="utf-8"))
+          required = [
+              "Trend Topic", "Source URL", "Source Date", "Verification Notes",
+              "Book Match Rationale", "Slide 1 Headline", "Slide 1 Body",
+              "Slide 2 Headline", "Slide 2 Body", "Slide 3 Headline",
+              "Slide 3 Body", "Caption", "Hashtags"
+          ]
+          errors = []
+          for post in posts:
+              post_id = str(post.get("Post ID", "(missing Post ID)"))
+              missing = [field for field in required if not str(post.get(field, "")).strip()]
+              if missing:
+                  errors.append(f"{post_id}: missing required editorial fields: {', '.join(missing)}")
+              source = str(post.get("Source URL", "")).strip()
+              parsed = urlparse(source)
+              if source and (parsed.scheme != "https" or not parsed.netloc):
+                  errors.append(f"{post_id}: Source URL must be a valid HTTPS URL.")
+              source_date = str(post.get("Source Date", "")).strip()
+              if source_date:
+                  try:
+                      from datetime import date
+                      date.fromisoformat(source_date[:10])
+                  except ValueError:
+                      errors.append(f"{post_id}: Source Date must begin with YYYY-MM-DD.")
+              for index in range(1, 4):
+                  prompt = str(post.get(f"Image Prompt {index}", "")).strip()
+                  if not prompt:
+                      errors.append(f"{post_id}: Image Prompt {index} is blank.")
+              if missing:
+                  continue
+              if len(str(post.get("Slide 1 Headline", ""))) > 90:
+                  errors.append(f"{post_id}: Slide 1 Headline is too long (max 90 characters).")
+              for field in ("Slide 1 Body", "Slide 2 Body", "Slide 3 Body"):
+                  if len(str(post.get(field, ""))) > 320:
+                      errors.append(f"{post_id}: {field} is too long (max 320 characters).")
+          if errors:
+              print("Editorial quality gate failed. No images were generated or uploaded.")
+              for error in errors:
+                  print(" - " + error)
+              raise SystemExit(1)
+          print(f"Editorial quality gate passed for {len(posts)} Ready post(s).")
+          PY
+
       - name: Generate images, upload to R2, and update the same rows
         env:
           GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
