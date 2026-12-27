@@ -1,0 +1,79 @@
+name: Test Carousel Text Renderer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-renderer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install renderer dependency
+        run: python -m pip install --quiet pillow
+
+      - name: Create safe sample backgrounds and copy
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+          import json
+
+          raw = Path("renderer-test/raw")
+          raw.mkdir(parents=True, exist_ok=True)
+          slides = [
+              {"headline": "Think Before You Believe", "body": "A confident claim is not automatically a reliable claim. Pause and ask what evidence supports it."},
+              {"headline": "Check the Evidence", "body": "Look for the original source, compare independent reporting, and separate verified facts from opinions."},
+              {"headline": "Ask One Better Question", "body": "What evidence would change my mind? This simple question can help you notice weak arguments and missing information."}
+          ]
+          for i in range(1, 4):
+              image = Image.new("RGB", (1080, 1350), "#F4ECD8")
+              draw = ImageDraw.Draw(image)
+              # Decorative shapes stand in for AI illustrations; no text is baked into them.
+              draw.ellipse((610, 600, 1160, 1150), fill="#5BA8D8", outline="#2B2B2B", width=8)
+              draw.arc((100, 650, 700, 1250), 190, 340, fill="#B5472F", width=18)
+              draw.line((80, 900, 900, 680), fill="#C69A4B", width=12)
+              image.save(raw / f"slide-{i}.png")
+          Path("renderer-test/copy.json").write_text(
+              json.dumps({"slides": slides}, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+          PY
+
+      - name: Render exact text with Pillow
+        run: |
+          python scripts/render_carousel.py renderer-test/copy.json renderer-test/raw renderer-test/rendered
+
+      - name: Validate generated slides
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          out = Path("renderer-test/rendered")
+          files = sorted(out.glob("slide-*.png"))
+          if len(files) != 3:
+              raise SystemExit(f"Expected 3 rendered slides, found {len(files)}")
+          for path in files:
+              with Image.open(path) as image:
+                  if image.size != (1080, 1350):
+                      raise SystemExit(f"{path} has wrong dimensions: {image.size}")
+                  if image.mode not in ("RGB", "RGBA"):
+                      raise SystemExit(f"{path} has unexpected mode: {image.mode}")
+              if path.stat().st_size < 10000:
+                  raise SystemExit(f"{path} looks unexpectedly small.")
+              print(f"PASS: {path.name} — 1080x1350, {path.stat().st_size} bytes")
+          print("PASS: all sample slides rendered and validated.")
+          PY
+
+      - name: Upload test slides
+        uses: actions/upload-artifact@v4
+        with:
+          name: carousel-renderer-test
+          path: renderer-test/rendered/
+          if-no-files-found: error
+          retention-days: 7
