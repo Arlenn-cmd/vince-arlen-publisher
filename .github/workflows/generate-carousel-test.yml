@@ -182,11 +182,9 @@ jobs:
           test -s carousel/slide-3.png
           test -s carousel/slide-4.png
           python - <<'PY'
-          from PIL import Image
           from pathlib import Path
           for path in sorted(Path("carousel").glob("slide-*.png")):
-              with Image.open(path) as image:
-                  print(f"{path}: {image.size[0]}x{image.size[1]} — {image.format}")
+              print(f"{path}: {path.stat().st_size} bytes")
           PY
 
       - name: Save complete carousel as an artifact
