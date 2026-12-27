@@ -187,6 +187,75 @@ jobs:
               print(f"{path}: {path.stat().st_size} bytes")
           PY
 
+      - name: Save post details to Google Sheets
+        env:
+          GOOGLE_SCRIPT_URL: ${{ secrets.GOOGLE_SCRIPT_URL }}
+          GOOGLE_SCRIPT_KEY: ${{ secrets.GOOGLE_SCRIPT_KEY }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from datetime import datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          endpoint = os.environ.get("GOOGLE_SCRIPT_URL", "").strip()
+          api_key = os.environ.get("GOOGLE_SCRIPT_KEY", "").strip()
+          if not endpoint or not api_key:
+              raise SystemExit("GOOGLE_SCRIPT_URL or GOOGLE_SCRIPT_KEY secret is missing.")
+
+          post = json.loads(Path("carousel/post-content.json").read_text(encoding="utf-8"))
+          now = datetime.now(ZoneInfo("Asia/Kolkata"))
+          slides = post["slides"]
+          data = {
+              "apiKey": api_key,
+              "postId": "manual-" + os.environ["GITHUB_RUN_ID"],
+              "date": now.strftime("%Y-%m-%d"),
+              "publishTime": "",
+              "bookTitle": post["bookTitle"],
+              "topic": post["topic"],
+              "caption": post["caption"],
+              "hashtags": post["hashtags"],
+              "imagePrompt1": slides[0]["imagePrompt"],
+              "imagePrompt2": slides[1]["imagePrompt"],
+              "imagePrompt3": slides[2]["imagePrompt"],
+              "imagePrompt4": slides[3]["imagePrompt"],
+              "image1": "",
+              "image2": "",
+              "image3": "",
+              "image4": "",
+              "status": "Generated - images in GitHub artifact; permanent URLs pending"
+          }
+
+          request = urllib.request.Request(
+              endpoint,
+              data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  body = response.read().decode("utf-8", errors="replace")
+          except urllib.error.HTTPError as error:
+              detail = error.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"Google Apps Script returned HTTP {error.code}: {detail[:2000]}")
+          except Exception as error:
+              raise SystemExit(f"Could not reach Google Apps Script: {error}")
+
+          try:
+              result = json.loads(body)
+          except json.JSONDecodeError:
+              raise SystemExit("Google Apps Script did not return JSON. Check that the Web App URL is the deployed /exec URL and the deployment is accessible.")
+
+          if not result.get("success"):
+              raise SystemExit("Google Sheets rejected the row: " + str(result.get("error", result)))
+          print("SUCCESS: post details and four image prompts saved to Google Sheets.")
+          print("Image URL cells are intentionally blank until permanent image hosting is connected.")
+          PY
+
       - name: Save complete carousel as an artifact
         uses: actions/upload-artifact@v4
         with:
