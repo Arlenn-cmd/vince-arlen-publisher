@@ -56,11 +56,13 @@ jobs:
           R2_PUBLIC_BASE_URL: https://pub-13f7c75be70d474b83ef5df975bc04a6.r2.dev
           RUN_ID: ${{ github.run_id }}
         run: |
-          python -m pip install --quiet boto3
+          python -m pip install --quiet boto3 pillow qrcode[pil]
           python - <<'PY'
-          import base64, json, os, time, urllib.request
+          import base64, json, os, time, urllib.request, io
           from pathlib import Path
           import boto3
+          import qrcode
+          from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
           posts = json.loads(Path("ready-posts.json").read_text(encoding="utf-8"))
           if not posts:
@@ -92,6 +94,56 @@ jobs:
           base_url = os.environ["R2_PUBLIC_BASE_URL"].rstrip("/")
           endpoint = os.environ["GOOGLE_SCRIPT_URL"].strip()
           api_key = os.environ["GOOGLE_SCRIPT_KEY"].strip()
+
+          def make_promo_slide(cover_url, book_title, buy_link):
+              req = urllib.request.Request(cover_url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  cover_data = response.read()
+              cover = Image.open(io.BytesIO(cover_data)).convert("RGB")
+              canvas = Image.new("RGB", (1080, 1350), "#10263D")
+              draw = ImageDraw.Draw(canvas)
+
+              def font(size, bold=False):
+                  path = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold
+                          else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+                  return ImageFont.truetype(path, size)
+
+              # Restrained navy, cream and gold promotional design.
+              draw.rounded_rectangle((55, 48, 1025, 125), radius=20, fill="#1B3B54", outline="#71899A", width=2)
+              draw.text((540, 86), "THE VINCE ARLEN BOOK SERIES", font=font(27, True), fill="#F2C85B", anchor="mm")
+              draw.text((540, 185), "A BETTER WAY TO LEARN", font=font(48, True), fill="#F7F0DF", anchor="mm")
+              draw.text((540, 245), "Practical knowledge. Clear explanations.", font=font(25), fill="#CAD6DD", anchor="mm")
+
+              cover.thumbnail((560, 720), Image.Resampling.LANCZOS)
+              x = (1080 - cover.width) // 2
+              y = 295 + (720 - cover.height) // 2
+              shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+              sd = ImageDraw.Draw(shadow)
+              sd.rounded_rectangle((x-16, y-14, x+cover.width+16, y+cover.height+16), radius=12, fill=(0,0,0,150))
+              shadow = shadow.filter(ImageFilter.GaussianBlur(20))
+              canvas = Image.alpha_composite(canvas.convert("RGBA"), shadow)
+              canvas.paste(cover, (x, y))
+              draw = ImageDraw.Draw(canvas)
+
+              title = (book_title or "Explore the book").strip()
+              if len(title) > 48:
+                  title = title[:45].rsplit(" ", 1)[0] + "..."
+              draw.text((540, 1080), title, font=font(32, True), fill="#F7F0DF", anchor="mm")
+              draw.text((540, 1130), "BY VINCE ARLEN", font=font(24, True), fill="#F2C85B", anchor="mm")
+
+              qr = qrcode.QRCode(box_size=5, border=2)
+              qr.add_data(buy_link)
+              qr.make(fit=True)
+              qr_image = qr.make_image(fill_color="#10263D", back_color="#FFFFFF").convert("RGB")
+              qr_image = qr_image.resize((116, 116), Image.Resampling.NEAREST)
+              draw.rounded_rectangle((482, 1160, 598, 1276), radius=8, fill="white")
+              canvas.paste(qr_image, (482, 1160))
+              draw = ImageDraw.Draw(canvas)
+              draw.text((540, 1305), "SCAN TO FIND IT ON AMAZON", font=font(22, True), fill="#F7F0DF", anchor="mm")
+
+              output = io.BytesIO()
+              canvas.convert("RGB").save(output, format="PNG", optimize=True)
+              return output.getvalue()
 
           def update_sheet(post, urls):
               payload = {
@@ -182,11 +234,23 @@ jobs:
                   print(f"{post_id}: slide {index}/3 generated and uploaded.")
                   time.sleep(1)
 
-              # Slide 4 reuses the permanent book cover cached in R2; no generation or re-upload.
-              urls.append(cover_url)
-              print(f"{post_id}: slide 4 uses cached book cover.")
+              # Compose a promotional slide around the original cached cover and book-specific Amazon QR.
+              buy_link = str(post.get("Book Buy Link", "")).strip()
+              if not buy_link.startswith("https://"):
+                  raise SystemExit(f"{post_id}: missing valid Book Buy Link. Check Books.buy_link.")
 
-              # Only mark the row complete after all three generated uploads and cover validation succeed.
+              promo_bytes = make_promo_slide(cover_url, str(post.get("Book Title", "")), buy_link)
+              promo_key = f"carousels/{post_id}/slide-4.png"
+              s3.upload_fileobj(
+                  io.BytesIO(promo_bytes),
+                  os.environ["R2_BUCKET"],
+                  promo_key,
+                  ExtraArgs={"ContentType": "image/png", "CacheControl": "public, max-age=31536000"}
+              )
+              urls.append(f"{base_url}/{promo_key}")
+              print(f"{post_id}: slide 4 promotional graphic created with cached cover and Amazon QR.")
+
+              # Only mark complete after all three generated slides and promotional slide upload succeed.
               update_sheet(post, urls)
               print(f"SUCCESS: {post_id} updated in Google Sheets with three generated R2 URLs and one cached cover URL.")
 
